@@ -1,3 +1,4 @@
+
 package com.touchpad.cursoroverlay.overlay
 
 import android.app.Notification
@@ -10,6 +11,7 @@ import android.graphics.PixelFormat
 import android.os.Build
 import android.os.IBinder
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.LayoutInflater
 import android.view.View
 import android.view.WindowManager
@@ -26,8 +28,6 @@ import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -88,13 +88,18 @@ class FloatingOverlayService : Service() {
 
     private fun createTouchpadOverlay(settings: OverlaySettings) {
         touchpadParams = WindowManager.LayoutParams(
-            dpToPx(overlayWidth.coerceIn(Constants.MIN_OVERLAY_WIDTH, Constants.MAX_OVERLAY_WIDTH)),
+            dpToPx(
+                overlayWidth.coerceIn(
+                    Constants.MIN_OVERLAY_WIDTH,
+                    Constants.MAX_OVERLAY_WIDTH
+                )
+            ),
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
-                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                    WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
@@ -103,153 +108,252 @@ class FloatingOverlayService : Service() {
             alpha = overlayOpacity
         }
 
-        touchpadView = LayoutInflater.from(this).inflate(R.layout.overlay_touchpad, null)
+        touchpadView = LayoutInflater.from(this)
+            .inflate(R.layout.overlay_touchpad, null)
+
         setupTouchpadControls(touchpadView, settings)
         windowManager.addView(touchpadView, touchpadParams)
     }
 
     private fun setupTouchpadControls(view: View, settings: OverlaySettings) {
+
         touchpadSurface = view.findViewById(R.id.touchpadSurface)
+
         touchpadSurface?.onCursorMove = { dx, dy ->
+
             val speedFactor = cursorSpeed * 1.5f
-            cursorX = (cursorX + dx * speedFactor).coerceIn(0f, getScreenWidth().toFloat())
-            cursorY = (cursorY + dy * speedFactor).coerceIn(0f, getScreenHeight().toFloat())
+
+            cursorX = (cursorX + dx * speedFactor)
+                .coerceIn(0f, getScreenWidth().toFloat())
+
+            cursorY = (cursorY + dy * speedFactor)
+                .coerceIn(0f, getScreenHeight().toFloat())
+
             updateCursorPosition()
+
+            // 드래그가 활성화되어 있을 때만 실제 화면 터치를 이동
+            TouchPadAccessibilityService.instance
+                ?.performDragTo(cursorX, cursorY)
         }
 
         val leftBtn = view.findViewById<TextView>(R.id.btnLeftClick)
         val rightBtn = view.findViewById<TextView>(R.id.btnRightClick)
 
         leftBtn?.setOnTouchListener { _, event ->
-            when (event.action) {
-                android.view.MotionEvent.ACTION_DOWN -> {
-                    TouchPadAccessibilityService.instance?.startDrag(cursorX, cursorY)
+
+            when (event.actionMasked) {
+
+                MotionEvent.ACTION_DOWN -> {
+                    TouchPadAccessibilityService.instance
+                        ?.startDrag(cursorX, cursorY)
                     true
                 }
-                android.view.MotionEvent.ACTION_UP -> {
-                    TouchPadAccessibilityService.instance?.performLeftClick(cursorX, cursorY)
+
+                MotionEvent.ACTION_UP,
+                MotionEvent.ACTION_CANCEL -> {
                     TouchPadAccessibilityService.instance?.stopDrag()
                     vibrate()
                     true
                 }
-                else -> false
+
+                else -> true
             }
         }
 
         rightBtn?.setOnTouchListener { _, event ->
-            when (event.action) {
-                android.view.MotionEvent.ACTION_DOWN -> {
-                    TouchPadAccessibilityService.instance?.startDrag(cursorX, cursorY)
-                    true
-                }
-                android.view.MotionEvent.ACTION_UP -> {
-                    TouchPadAccessibilityService.instance?.performRightClick(cursorX, cursorY)
-                    TouchPadAccessibilityService.instance?.stopDrag()
+
+            when (event.actionMasked) {
+
+                MotionEvent.ACTION_DOWN -> true
+
+                MotionEvent.ACTION_UP -> {
+                    TouchPadAccessibilityService.instance
+                        ?.performRightClick(cursorX, cursorY)
                     vibrate()
                     true
                 }
-                else -> false
+
+                MotionEvent.ACTION_CANCEL -> true
+
+                else -> true
             }
         }
 
         val minimizeBtn = view.findViewById<ImageButton>(R.id.btnMinimize)
-        minimizeBtn?.setOnClickListener { toggleMinimize() }
+        minimizeBtn?.setOnClickListener {
+            toggleMinimize()
+        }
 
         val closeBtn = view.findViewById<ImageButton>(R.id.btnClose)
-        closeBtn?.setOnClickListener { stopSelf() }
+        closeBtn?.setOnClickListener {
+            stopSelf()
+        }
 
         val settingsBtn = view.findViewById<ImageButton>(R.id.btnSettings)
         settingsBtn?.setOnClickListener {
             val intent = packageManager.getLaunchIntentForPackage(packageName)
-            intent?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            intent?.addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP
+            )
             startActivity(intent)
         }
 
         setupSliders(view, settings)
 
-        val overlayRoot = view.findViewById<OverlayTouchpadLayout>(R.id.overlayRoot)
+        val overlayRoot =
+            view.findViewById<OverlayTouchpadLayout>(R.id.overlayRoot)
+
         overlayRoot?.onPositionChanged = { x, y ->
-            scope.launch { preferencesManager.updateOverlayPosition(x, y) }
+            scope.launch {
+                preferencesManager.updateOverlayPosition(x, y)
+            }
         }
     }
 
     private fun setupSliders(view: View, settings: OverlaySettings) {
+
         val widthSlider = view.findViewById<SeekBar>(R.id.widthSlider)
+
         widthSlider?.apply {
-            progress = ((settings.overlayWidth - Constants.MIN_OVERLAY_WIDTH).toFloat() /
-                    (Constants.MAX_OVERLAY_WIDTH - Constants.MIN_OVERLAY_WIDTH) * 100).toInt()
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
-                    if (fromUser) {
-                        val width = Constants.MIN_OVERLAY_WIDTH +
-                                (progress * (Constants.MAX_OVERLAY_WIDTH - Constants.MIN_OVERLAY_WIDTH) / 100)
-                        updateOverlayWidth(width)
+            progress = (
+                (settings.overlayWidth - Constants.MIN_OVERLAY_WIDTH).toFloat() /
+                    (Constants.MAX_OVERLAY_WIDTH - Constants.MIN_OVERLAY_WIDTH) * 100
+                ).toInt()
+
+            setOnSeekBarChangeListener(
+                object : SeekBar.OnSeekBarChangeListener {
+
+                    override fun onProgressChanged(
+                        sb: SeekBar?,
+                        progress: Int,
+                        fromUser: Boolean
+                    ) {
+                        if (fromUser) {
+                            val width = Constants.MIN_OVERLAY_WIDTH +
+                                (
+                                    progress *
+                                        (Constants.MAX_OVERLAY_WIDTH -
+                                            Constants.MIN_OVERLAY_WIDTH) / 100
+                                    )
+
+                            updateOverlayWidth(width)
+                        }
                     }
+
+                    override fun onStartTrackingTouch(sb: SeekBar?) {}
+                    override fun onStopTrackingTouch(sb: SeekBar?) {}
                 }
-                override fun onStartTrackingTouch(sb: SeekBar?) {}
-                override fun onStopTrackingTouch(sb: SeekBar?) {}
-            })
+            )
         }
 
         val heightSlider = view.findViewById<SeekBar>(R.id.heightSlider)
+
         heightSlider?.apply {
-            progress = ((settings.overlayHeight - Constants.MIN_OVERLAY_HEIGHT).toFloat() /
-                    (Constants.MAX_OVERLAY_HEIGHT - Constants.MIN_OVERLAY_HEIGHT) * 100).toInt()
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
-                    if (fromUser) {
-                        val height = Constants.MIN_OVERLAY_HEIGHT +
-                                (progress * (Constants.MAX_OVERLAY_HEIGHT - Constants.MIN_OVERLAY_HEIGHT) / 100)
-                        updateOverlayHeight(height)
+            progress = (
+                (settings.overlayHeight - Constants.MIN_OVERLAY_HEIGHT).toFloat() /
+                    (Constants.MAX_OVERLAY_HEIGHT - Constants.MIN_OVERLAY_HEIGHT) * 100
+                ).toInt()
+
+            setOnSeekBarChangeListener(
+                object : SeekBar.OnSeekBarChangeListener {
+
+                    override fun onProgressChanged(
+                        sb: SeekBar?,
+                        progress: Int,
+                        fromUser: Boolean
+                    ) {
+                        if (fromUser) {
+                            val height = Constants.MIN_OVERLAY_HEIGHT +
+                                (
+                                    progress *
+                                        (Constants.MAX_OVERLAY_HEIGHT -
+                                            Constants.MIN_OVERLAY_HEIGHT) / 100
+                                    )
+
+                            updateOverlayHeight(height)
+                        }
                     }
+
+                    override fun onStartTrackingTouch(sb: SeekBar?) {}
+                    override fun onStopTrackingTouch(sb: SeekBar?) {}
                 }
-                override fun onStartTrackingTouch(sb: SeekBar?) {}
-                override fun onStopTrackingTouch(sb: SeekBar?) {}
-            })
+            )
         }
 
         val speedSlider = view.findViewById<SeekBar>(R.id.speedSlider)
+
         speedSlider?.apply {
-            progress = ((settings.cursorSpeed - Constants.MIN_CURSOR_SPEED) /
-                    (Constants.MAX_CURSOR_SPEED - Constants.MIN_CURSOR_SPEED) * 100).toInt()
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
-                    if (fromUser) {
-                        cursorSpeed = Constants.MIN_CURSOR_SPEED +
-                                (progress * (Constants.MAX_CURSOR_SPEED - Constants.MIN_CURSOR_SPEED) / 100f)
-                        scope.launch { preferencesManager.updateCursorSpeed(cursorSpeed) }
+            progress = (
+                (settings.cursorSpeed - Constants.MIN_CURSOR_SPEED) /
+                    (Constants.MAX_CURSOR_SPEED - Constants.MIN_CURSOR_SPEED) * 100
+                ).toInt()
+
+            setOnSeekBarChangeListener(
+                object : SeekBar.OnSeekBarChangeListener {
+
+                    override fun onProgressChanged(
+                        sb: SeekBar?,
+                        progress: Int,
+                        fromUser: Boolean
+                    ) {
+                        if (fromUser) {
+                            cursorSpeed = Constants.MIN_CURSOR_SPEED +
+                                (
+                                    progress *
+                                        (Constants.MAX_CURSOR_SPEED -
+                                            Constants.MIN_CURSOR_SPEED) / 100f
+                                    )
+
+                            scope.launch {
+                                preferencesManager.updateCursorSpeed(cursorSpeed)
+                            }
+                        }
                     }
+
+                    override fun onStartTrackingTouch(sb: SeekBar?) {}
+                    override fun onStopTrackingTouch(sb: SeekBar?) {}
                 }
-                override fun onStartTrackingTouch(sb: SeekBar?) {}
-                override fun onStopTrackingTouch(sb: SeekBar?) {}
-            })
+            )
         }
 
         val opacitySlider = view.findViewById<SeekBar>(R.id.opacitySlider)
+
         opacitySlider?.apply {
             progress = (settings.overlayOpacity * 100).toInt()
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
-                    if (fromUser) {
-                        val opacity = progress / 100f
-                        updateOverlayOpacity(opacity)
+
+            setOnSeekBarChangeListener(
+                object : SeekBar.OnSeekBarChangeListener {
+
+                    override fun onProgressChanged(
+                        sb: SeekBar?,
+                        progress: Int,
+                        fromUser: Boolean
+                    ) {
+                        if (fromUser) {
+                            val opacity = progress / 100f
+                            updateOverlayOpacity(opacity)
+                        }
                     }
+
+                    override fun onStartTrackingTouch(sb: SeekBar?) {}
+                    override fun onStopTrackingTouch(sb: SeekBar?) {}
                 }
-                override fun onStartTrackingTouch(sb: SeekBar?) {}
-                override fun onStopTrackingTouch(sb: SeekBar?) {}
-            })
+            )
         }
     }
 
     private fun createCursorOverlay(settings: OverlaySettings) {
+
         val size = dpToPx(settings.cursorSize + 4)
+
         cursorParams = WindowManager.LayoutParams(
             size,
             size,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
-                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
@@ -262,13 +366,17 @@ class FloatingOverlayService : Service() {
             updateSize(settings.cursorSize)
             updateOpacity(settings.cursorOpacity)
         }
+
         windowManager.addView(cursorView, cursorParams)
     }
 
     private fun updateCursorPosition() {
+
         val params = cursorParams ?: return
+
         params.x = cursorX.toInt() - dpToPx(cursorSize) / 2
         params.y = cursorY.toInt() - dpToPx(cursorSize) / 2
+
         try {
             windowManager.updateViewLayout(cursorView, params)
         } catch (e: Exception) {
@@ -277,55 +385,102 @@ class FloatingOverlayService : Service() {
     }
 
     private fun updateOverlayWidth(width: Int) {
+
         val params = touchpadParams ?: return
-        val clamped = width.coerceIn(Constants.MIN_OVERLAY_WIDTH, Constants.MAX_OVERLAY_WIDTH)
+
+        val clamped = width.coerceIn(
+            Constants.MIN_OVERLAY_WIDTH,
+            Constants.MAX_OVERLAY_WIDTH
+        )
+
         params.width = dpToPx(clamped)
         overlayWidth = clamped
+
         try {
             windowManager.updateViewLayout(touchpadView, params)
         } catch (e: Exception) {}
-        scope.launch { preferencesManager.updateOverlaySize(clamped, overlayHeight) }
+
+        scope.launch {
+            preferencesManager.updateOverlaySize(clamped, overlayHeight)
+        }
     }
 
     private fun updateOverlayHeight(height: Int) {
-        overlayHeight = height.coerceIn(Constants.MIN_OVERLAY_HEIGHT, Constants.MAX_OVERLAY_HEIGHT)
-        scope.launch { preferencesManager.updateOverlaySize(overlayWidth, overlayHeight) }
+
+        overlayHeight = height.coerceIn(
+            Constants.MIN_OVERLAY_HEIGHT,
+            Constants.MAX_OVERLAY_HEIGHT
+        )
+
+        scope.launch {
+            preferencesManager.updateOverlaySize(overlayWidth, overlayHeight)
+        }
     }
 
     private fun updateOverlayOpacity(opacity: Float) {
+
         val params = touchpadParams ?: return
+
         params.alpha = opacity.coerceIn(0.1f, 1.0f)
         overlayOpacity = params.alpha
+
         try {
             windowManager.updateViewLayout(touchpadView, params)
         } catch (e: Exception) {}
-        scope.launch { preferencesManager.updateOverlayOpacity(params.alpha) }
+
+        scope.launch {
+            preferencesManager.updateOverlayOpacity(params.alpha)
+        }
     }
 
     private fun toggleMinimize() {
+
         val params = touchpadParams ?: return
+
         isMinimized = !isMinimized
+
         if (isMinimized) {
             params.width = dpToPx(48)
-            params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            params.flags =
+                params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
         } else {
-            params.width = dpToPx(overlayWidth.coerceIn(Constants.MIN_OVERLAY_WIDTH, Constants.MAX_OVERLAY_WIDTH))
-            params.flags = params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+            params.width = dpToPx(
+                overlayWidth.coerceIn(
+                    Constants.MIN_OVERLAY_WIDTH,
+                    Constants.MAX_OVERLAY_WIDTH
+                )
+            )
+
+            params.flags =
+                params.flags and
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
         }
+
         try {
             windowManager.updateViewLayout(touchpadView, params)
         } catch (e: Exception) {}
     }
 
     private fun vibrate() {
-        val vm = getSystemService(Context.VIBRATOR_SERVICE) as android.os.Vibrator
+
+        val vm = getSystemService(Context.VIBRATOR_SERVICE)
+            as android.os.Vibrator
+
         if (vm.hasVibrator()) {
-            vm.vibrate(android.os.VibrationEffect.createOneShot(20, android.os.VibrationEffect.DEFAULT_AMPLITUDE))
+            vm.vibrate(
+                android.os.VibrationEffect.createOneShot(
+                    20,
+                    android.os.VibrationEffect.DEFAULT_AMPLITUDE
+                )
+            )
         }
     }
 
-    private fun getScreenWidth() = resources.displayMetrics.widthPixels
-    private fun getScreenHeight() = resources.displayMetrics.heightPixels
+    private fun getScreenWidth() =
+        resources.displayMetrics.widthPixels
+
+    private fun getScreenHeight() =
+        resources.displayMetrics.heightPixels
 
     private fun dpToPx(dp: Int): Int {
         val density = resources.displayMetrics.density
@@ -335,17 +490,24 @@ class FloatingOverlayService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+
+        TouchPadAccessibilityService.instance?.stopDrag()
+
         try {
             windowManager.removeView(cursorView)
         } catch (e: Exception) {}
+
         try {
             windowManager.removeView(touchpadView)
         } catch (e: Exception) {}
+
         super.onDestroy()
     }
 
     private fun createNotificationChannel() {
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+
             val channel = NotificationChannel(
                 Constants.NOTIFICATION_CHANNEL_ID,
                 Constants.NOTIFICATION_CHANNEL_NAME,
@@ -354,13 +516,18 @@ class FloatingOverlayService : Service() {
                 description = "TouchPad overlay is running"
                 setShowBadge(false)
             }
+
             val nm = getSystemService(NotificationManager::class.java)
             nm.createNotificationChannel(channel)
         }
     }
 
     private fun createNotification(): Notification {
-        return NotificationCompat.Builder(this, Constants.NOTIFICATION_CHANNEL_ID)
+
+        return NotificationCompat.Builder(
+            this,
+            Constants.NOTIFICATION_CHANNEL_ID
+        )
             .setContentTitle("TouchPad Overlay")
             .setContentText("Overlay is running")
             .setSmallIcon(android.R.drawable.ic_menu_compass)
