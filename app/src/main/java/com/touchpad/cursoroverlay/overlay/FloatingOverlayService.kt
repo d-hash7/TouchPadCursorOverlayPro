@@ -58,6 +58,15 @@ class FloatingOverlayService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var isMinimized = false
 
+    // L 버튼 상태
+    private var leftButtonPressed = false
+    private var leftButtonDragging = false
+    private var leftStartX = 0f
+    private var leftStartY = 0f
+
+    // 손가락의 아주 작은 흔들림은 드래그로 취급하지 않음
+    private val dragThreshold = 3f
+
     override fun onCreate() {
         super.onCreate()
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
@@ -131,9 +140,29 @@ class FloatingOverlayService : Service() {
 
             updateCursorPosition()
 
-            // 드래그가 활성화되어 있을 때만 실제 화면 터치를 이동
-            TouchPadAccessibilityService.instance
-                ?.performDragTo(cursorX, cursorY)
+            // L 버튼을 누른 상태에서 이동할 때만 드래그
+            if (leftButtonPressed) {
+
+                val distanceX = cursorX - leftStartX
+                val distanceY = cursorY - leftStartY
+
+                val distance = kotlin.math.sqrt(
+                    distanceX * distanceX + distanceY * distanceY
+                )
+
+                if (!leftButtonDragging && distance >= dragThreshold) {
+
+                    leftButtonDragging = true
+
+                    TouchPadAccessibilityService.instance
+                        ?.startDrag(leftStartX, leftStartY)
+                }
+
+                if (leftButtonDragging) {
+                    TouchPadAccessibilityService.instance
+                        ?.performDragTo(cursorX, cursorY)
+                }
+            }
         }
 
         val leftBtn = view.findViewById<TextView>(R.id.btnLeftClick)
@@ -144,15 +173,47 @@ class FloatingOverlayService : Service() {
             when (event.actionMasked) {
 
                 MotionEvent.ACTION_DOWN -> {
-                    TouchPadAccessibilityService.instance
-                        ?.startDrag(cursorX, cursorY)
+
+                    leftButtonPressed = true
+                    leftButtonDragging = false
+
+                    leftStartX = cursorX
+                    leftStartY = cursorY
+
                     true
                 }
 
-                MotionEvent.ACTION_UP,
-                MotionEvent.ACTION_CANCEL -> {
-                    TouchPadAccessibilityService.instance?.stopDrag()
+                MotionEvent.ACTION_UP -> {
+
+                    if (leftButtonDragging) {
+
+                        TouchPadAccessibilityService.instance
+                            ?.stopDrag()
+
+                    } else {
+
+                        // 움직이지 않았다면 일반 좌클릭
+                        TouchPadAccessibilityService.instance
+                            ?.performLeftClick(cursorX, cursorY)
+                    }
+
+                    leftButtonPressed = false
+                    leftButtonDragging = false
+
                     vibrate()
+                    true
+                }
+
+                MotionEvent.ACTION_CANCEL -> {
+
+                    if (leftButtonDragging) {
+                        TouchPadAccessibilityService.instance
+                            ?.stopDrag()
+                    }
+
+                    leftButtonPressed = false
+                    leftButtonDragging = false
+
                     true
                 }
 
@@ -169,6 +230,7 @@ class FloatingOverlayService : Service() {
                 MotionEvent.ACTION_UP -> {
                     TouchPadAccessibilityService.instance
                         ?.performRightClick(cursorX, cursorY)
+
                     vibrate()
                     true
                 }
@@ -196,7 +258,7 @@ class FloatingOverlayService : Service() {
                 Intent.FLAG_ACTIVITY_NEW_TASK or
                     Intent.FLAG_ACTIVITY_CLEAR_TOP
             )
-            startActivity(intent)
+            intent?.let { startActivity(it) }
         }
 
         setupSliders(view, settings)
@@ -490,6 +552,9 @@ class FloatingOverlayService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+
+        leftButtonPressed = false
+        leftButtonDragging = false
 
         TouchPadAccessibilityService.instance?.stopDrag()
 
